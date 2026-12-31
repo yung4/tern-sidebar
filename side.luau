@@ -7,7 +7,7 @@ type Tab = {
 	running: boolean, unread: boolean, active: boolean, draft: boolean, asleep: boolean,
 	chat: boolean, prs: { Pr }, tickets: { Ticket }, -- the main ones first
 }
-type Group = { id: string, name: string, locked: boolean, collapsed: boolean, tabs: { Tab } }
+type Group = { id: string, name: string, locked: boolean, note: boolean, collapsed: boolean, tabs: { Tab } }
 type Item = { id: string, label: string, state: string?, badge: string?, hint: string?, site: string?, diff: string?, number: string?, rail: { string }?, own: boolean?, icon: string? }
 type Section = { tab: string, hidden: boolean, groups: { { id: string, name: string, folded: boolean, items: { Item } } } }
 type Model = { groups: { Group }, section: Section?, back: string, forward: string, usage: { id: string, cpu: string, memory: string, path: string? }? }
@@ -294,6 +294,7 @@ local function build(ui, model: Model)
 		return
 	end
 	add(ui, "list", "", "div", "list") -- stays, so it keeps its scroll position
+	ui.bind("list", "contextmenu")
 	add(ui, "root", "list", "div", "chats")
 	add(ui, "nav", "", "div", "nav")
 	add(ui, "nav:settings", "nav", "button", "nav-go settings")
@@ -1038,10 +1039,25 @@ local function section_event(ui, ev)
 	end
 end
 
+local NEW_SESSION = { id = "new-session", label = "New session…" }
+
+-- A right-click beside the rows: below them, or in a gap.
+local function list_event(ui, ev)
+	local on = string.match(ev.target or "", "^%a+") or ""
+	if ev.ev == "contextmenu" and (on == "list" or on == "root" or on == "group" or on == "items" or on == "rows") then
+		hide_tip(ui)
+		ui.menu("list", { NEW_SESSION }, { x = ev.clientX, y = ev.clientY })
+	elseif ev.ev == "menu" and ev.value ~= "" then
+		ui.send("list", ev.value, "")
+	end
+end
+
 local function head_event(ui, ev, g: Group)
 	if ev.ev == "click" then
 		ui.send(ev.key, if ev.target == "new:" .. g.id then "s:new" else "s:fold", g.id)
 	elseif ev.ev == "contextmenu" then
+		-- With nothing in it, so there is nothing to lose. Red would hide that it is disabled.
+		local can_delete = #g.tabs == 0 and not g.locked and #groups > 1
 		ui.menu(ev.key, {
 			{ id = "s:new", label = "New tab" },
 			{ id = "s:rename", label = "Rename session…" },
@@ -1049,7 +1065,16 @@ local function head_event(ui, ev, g: Group)
 			lock_row(g),
 			"-",
 			{ id = "s:fold", label = if g.collapsed then "Expand" else "Collapse" },
+			"-",
+			NEW_SESSION,
+			{ id = "s:delete", label = "Delete session", destructive = can_delete, disabled = not can_delete },
 		}, { x = ev.clientX, y = ev.clientY })
+	elseif ev.ev == "menu" and ev.value == "s:delete" and g.note then
+		ui.confirm(ev.key, { title = "Delete “" .. g.name .. "”?", message = "Its session note goes too.", confirm = "Delete", destructive = true })
+	elseif ev.ev == "confirm" then
+		if ev.value == "confirm" then
+			ui.send(ev.key, "s:delete", g.id)
+		end
 	elseif ev.ev == "menu" and ev.value ~= "" then
 		ui.send(ev.key, ev.value, g.id)
 	end
@@ -1061,6 +1086,8 @@ return {
 	event = function(ui, ev)
 		if string.sub(ev.key, 1, 4) == "nav:" then
 			ui.send(ev.key, string.sub(ev.key, 5), "")
+		elseif ev.key == "list" then
+			list_event(ui, ev)
 		elseif ev.ev == "drop" then
 			drop_event(ui, ev)
 		elseif tabs[ev.key] then

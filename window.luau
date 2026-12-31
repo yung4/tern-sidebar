@@ -342,7 +342,7 @@ local function build(cx)
 	local groups, by_id = {}, {}
 	for _, s in cx.sessions:list() do
 		local id = tostring(s.id)
-		local group = { id = id, name = s.name, locked = s.locked, current = s.current, collapsed = collapsed[id] == true, tabs = {} }
+		local group = { id = id, name = s.name, locked = s.locked, note = (s.note or "") ~= "", current = s.current, collapsed = collapsed[id] == true, tabs = {} }
 		by_id[s.id] = group
 		table.insert(groups, group)
 	end
@@ -866,6 +866,48 @@ local function link_tab(cx, tab)
 	end)
 end
 
+-- A new session's name, and the sessions there were before it, until it is there to be named.
+local naming: { name: string, before: { [number]: boolean }, tries: number }? = nil
+
+local function name_new_session(cx)
+	if not naming then
+		return
+	end
+	for _, session in cx.sessions:list() do
+		if session.current and not naming.before[session.id] then
+			local name = naming.name
+			naming = nil
+			cx.sessions:rename(session.id, name)
+			return
+		end
+	end
+	naming.tries += 1
+	if naming.tries > 5 then
+		naming = nil
+	end
+end
+
+-- Asks for a name first; nothing is made if you dismiss that.
+local function new_session(cx)
+	cx:prompt({ placeholder = "Session name (empty: Tern picks one)", icon = "plus", action = "create" })
+		:next(function(answer, _err, later)
+			if not answer or not later then
+				return
+			end
+			local name = string.match(answer, "^%s*(.-)%s*$") or ""
+			if name ~= "" then
+				local before = {}
+				for _, session in later.sessions:list() do
+					before[session.id] = true
+				end
+				naming = { name = name, before = before, tries = 0 }
+			end
+			later:command("new_session") -- the built-in one, so it opens what your settings say
+			name_new_session(later)
+			refresh(later)
+		end)
+end
+
 local function rename_session(cx, session)
 	cx:prompt({ value = session.name, placeholder = "Session name", icon = "edit", action = "rename" })
 		:next(function(answer, _err, later)
@@ -874,6 +916,30 @@ local function rename_session(cx, session)
 				refresh(later)
 			end
 		end)
+end
+
+-- Only an empty one. Tern is asked again first: a tab may be new, and parked panes show nowhere here.
+local function delete_session(_cx, session)
+	tern.process.run({ TERN, "ls", "--json" }, { timeout_ms = 5000 }, function(result, later)
+		if not later then
+			return
+		end
+		local ok, answer = pcall(tern.json.decode, result.stdout)
+		local it = ok and type(answer) == "table" and find(answer.sessions or {}, session.id)
+		local now = find(later.sessions:list(), session.id)
+		if not it or not now then
+			later:toast("error", "Couldn't delete " .. session.name)
+		elseif #it.tabs > 0 or #it.parked > 0 or now.locked then
+			later:toast("error", "Didn't delete " .. session.name, if now.locked then "It is locked." else "It isn't empty.")
+		else
+			later.sessions:close(session.id)
+			local key = tostring(session.id)
+			folders[key], collapsed[key] = nil, nil
+			tern.kv.set("folders", folders)
+			tern.kv.set("collapsed", collapsed)
+			refresh(later)
+		end
+	end)
 end
 
 local function set_locked(cx, session, on: boolean)
@@ -1039,6 +1105,7 @@ local on_session = {
 	end,
 	["s:new"] = new_tab_in,
 	["s:rename"] = rename_session,
+	["s:delete"] = delete_session,
 	["s:folder"] = set_folder,
 	["s:lock"] = function(cx, session)
 		set_locked(cx, session, true)
@@ -1113,6 +1180,9 @@ tern.ui.mount(MOUNT, {
 		if ev.ev == "settings" then
 			show_settings()
 			return
+		elseif ev.ev == "new-session" then
+			new_session(cx)
+			return
 		elseif ev.ev == "back" or ev.ev == "forward" then
 			travel(cx, if ev.ev == "back" then -1 else 1)
 			refresh(cx)
@@ -1181,6 +1251,7 @@ local function tick(cx)
 				end
 			end
 		end
+		name_new_session(cx)
 		refresh(cx)
 	end
 end
