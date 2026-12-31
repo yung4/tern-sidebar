@@ -21,18 +21,17 @@ local heads: { [string]: Group } = {} -- by header key
 local shape = ""
 local usage: any = nil
 
--- Drawn after Linear's pull request icons, on a 14 by 14 grid. "merging" (in the merge queue)
--- is a guess: the open one in the merged one's color.
+-- Drawn after Linear's pull request icons, on a 14 by 14 grid. "merging" is in the merge queue,
+-- which Linear calls queued.
 local function pr_svg(body: string): string
 	return '<svg viewBox="0 0 14 14" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">'
 		.. body .. "</svg>"
 end
 local CURVE = '<path d="M6.9 2.5H9.5a2 2 0 0 1 2 2V'
 local START = '<circle cx="2.5" cy="2.5" r="1.7"/><path d="M2.5 4.4V13.2"/>'
-local OPEN = pr_svg(START .. CURVE .. '9.6"/><circle cx="11.5" cy="11.5" r="1.7"/>')
 local PR_ICONS = {
-	open = OPEN,
-	merging = OPEN,
+	open = pr_svg(START .. CURVE .. '9.6"/><circle cx="11.5" cy="11.5" r="1.7"/>'),
+	merging = pr_svg('<rect x="1.4" y="1.3" width="11.2" height="5.9" rx="1.6"/><path d="M2.3 9.9H11.7M3.3 12.7H10.7"/>'),
 	draft = pr_svg(START .. CURVE .. '6.8"/><path d="M8.5 9.8L6.9 11.5L8.5 13.2M11.6 9.8L13.2 11.5L11.6 13.2"/>'),
 	closed = pr_svg('<path d="M.9 .9L4.1 4.1M4.1 .9L.9 4.1M2.5 7.3V13.2"/>' .. CURVE .. '9.6"/><circle cx="11.5" cy="11.5" r="1.7"/>'),
 	merged = pr_svg('<circle cx="2.5" cy="2.5" r="1.7" fill="currentColor"/><path d="M2.5 4.4V13.2"/>' .. CURVE
