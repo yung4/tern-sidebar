@@ -12,7 +12,7 @@ A [Tern](https://stencil.so/tern) plugin that replaces Tern's list of tabs in th
 - The drawer under the list: the tickets, pull requests, links and files of the chat in front. See [The drawer](#the-drawer).
 - A tab's color goes on its name, blue dot and working dots
 - The arrows above the list, or ⌃⌥[ and ⌃⌥], go back and forward through the tabs you were on, like a browser. Closed tabs are skipped. The history starts over when Tern or the plugin restarts.
-- The gear next to them opens the settings: whether a click on a link opens a split or your browser, whether PR links go to Linear's diff instead of GitHub (off at first; the right-click menus still have both), and which groups the drawer has, or none at all. Also in the command palette, as **Sidebar settings**.
+- The gear next to them opens the settings: whether a click on a link opens a split or your browser, whether PR links go to Linear's diff instead of GitHub (off at first; the right-click menus still have both), and which groups the drawer has and which of them start open, or no drawer at all. Also in the command palette, as **Sidebar settings**.
 - Click a row to go to its tab, or a session's name to fold it. A session's name stays at the top while you scroll through its tabs, and going to a tab that is out of view scrolls to it. A folded session keeps its dot if something inside is unread.
 - Drag a tab to reorder it, or into another session. Dropping it on a session's name puts it first there.
 - Drag a split onto a tab to join it, or onto a session's name to give it its own tab there.
@@ -60,13 +60,15 @@ A tab with several chats shows the links of the one in front.
 
 ### The drawer
 
-The drawer under the list follows the tab you are in. Click its top edge to close or open it, or a group's name to fold that group; both are remembered, for all chats.
+The drawer under the list follows the tab you are in. Click its top edge to close or open it, or a group's name to fold that group in this chat, until Tern restarts. Whether a group starts open is in the settings; only Mentioned starts closed. A small ring turns at its top right while the chat is being read, or GitHub asked, for the first time.
 
 - **Tickets** and **Pull requests**: what the chat worked on, the same ones its icons show
 - **PR stack**: when a PR of the chat is based on another PR's branch, or has others based on its own, the whole stack is here, drawn like Linear's: the last to merge on top, side branches a step to the right. The dot has the PR's state: gray for a draft, green open, purple merged, red closed. The chat's own PRs are bright. Titles leave out their "feat(server):", and the full one is under the pointer, with checks and review. A PR that GitHub moved to `main` when the one under it merged stays in the stack, but is only found from its own side, so a chat with just the lower PR may not show it.
 - **Links**: other links Claude gave, newest first. Links in code blocks, and the ones you sent, are left out.
 - **Files**: documents, images, spreadsheets and the like that Claude wrote, or named and that were created during the chat, and pages it published on claude.ai. Newest first. Code, Claude's memory and settings, scratch files it never named, files you named first, and deleted ones are left out.
-- **Mentioned**, folded at first: tickets and PRs that came up in what you or Claude wrote. A PR given only as a number, like "PR #123", is taken to be in the chat's own repo. At most 20 of each.
+- **Branches**: ones you accepted from Suggested that have no PR yet. Once one does, it is under Pull requests.
+- **Suggested**: what may be the chat's but isn't certain: branches it made that have no PR, PRs given as a bare "#123", and other teams' tickets. The buttons on the right, under the pointer, add it to the chat (✓), so it counts in the tab's icons, or dismiss it (×). Right-click an added one to move it back, or the tab to restore the dismissed ones. A click on a branch copies its name.
+- **Mentioned**: tickets and PRs that came up in what you or Claude wrote. A PR given only as a number, like "PR #123", is taken to be in the chat's own repo. At most 20 of each.
 
 If a split of the tab already has it, that one comes to the front instead of a second one opening. An item under the pointer has two buttons: a split next to the chat, and your browser. A click on the rest of it does the one from the settings, your browser at first. Right-click it to copy its link, or for a PR's diff. A file opens in the app for its kind instead of the browser (a zip or apk is shown in Finder), and its right-click menu has **Show in Finder** and **Copy path**.
 

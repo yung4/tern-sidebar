@@ -106,6 +106,42 @@ button.line:hover {
 	padding: 4px 8px;
 	color: var(--t2);
 }
+.col,
+.small {
+	flex: none;
+	display: grid;
+	place-items: center;
+	width: 60px;
+}
+.groups .line {
+	gap: 4px;
+}
+/* In line with the switches above. */
+.col:last-child,
+.small:last-child {
+	justify-items: end;
+	white-space: nowrap;
+}
+.groups .heads {
+	min-height: 20px;
+	padding-bottom: 0;
+	color: var(--t3);
+	font-size: 11px;
+}
+.small {
+	height: 26px;
+	padding: 0;
+	border: 0;
+	border-radius: 7px;
+	background: transparent;
+}
+.small:hover {
+	background: color-mix(in srgb, var(--t1) 5%, transparent);
+}
+.small.idle {
+	opacity: 0.35;
+	pointer-events: none;
+}
 .track {
 	flex: none;
 	position: relative;
@@ -126,10 +162,12 @@ button.line:hover {
 	background: #fff;
 	transition: transform 0.2s var(--out);
 }
-.line.on .track {
+.line.on .track,
+.small.on .track {
 	background: #3b82f6;
 }
-.line.on .knob {
+.line.on .knob,
+.small.on .knob {
 	transform: translateX(12px);
 }
 .pick {

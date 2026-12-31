@@ -18,7 +18,7 @@ from datetime import datetime
 CLAUDE = os.path.expanduser("~/.claude")
 CACHE = os.path.expanduser("~/Library/Caches/tern-sidebar")
 STATE = os.path.expanduser("~/Library/Application Support/Tern/daemon.state")
-VERSION = 3  # another one reads every chat again
+VERSION = 4  # another one reads every chat again
 
 SESSION = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\Z")
 TICKET = re.compile(r"[A-Z]+-\d+\Z")
@@ -30,6 +30,11 @@ FENCE = re.compile(r"```.*?(?:```|\Z)", re.S)
 LINK = re.compile(r"(?:\[([^\]\n]+)\]\()?(https?://[^\s<>\[\]\"'`|{}\\]+)")
 PULL = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)")
 SAID_PR = re.compile(r"\b(?:PR|pull request) #?(\d{1,6})\b")
+MAYBE_PR = re.compile(r"(?<![\w/&#])#(\d{3,6})\b")  # any number could be something else
+NEW_BRANCH = re.compile(
+    r"\bgit\b(?: -C (\S+))?[^\n;&|]*? (?:worktree add\b[^\n;&|]*? -[bB]|switch\b[^\n;&|]*? -[cC]|checkout\b[^\n;&|]*? -[bB]) ([\w][\w./-]*)"
+)
+CD = re.compile(r"\bcd (\S+)")
 SAID_TICKET = re.compile(r"\b([A-Z]{2,6}-\d{1,6})\b")
 KINDS = r"(?:md|txt|rtf|pdf|html?|csv|tsv|xlsx?|docx?|pptx?|ipynb|sql|png|jpe?g|gif|svg|webp|mp4|mov|webm|mp3|wav|zip|apk)"
 MADE = re.compile(r"\." + KINDS + r"\Z", re.I)
@@ -97,6 +102,8 @@ def read_text(text, seen, links):
     for number in SAID_PR.findall(text):
         if not any(key.endswith("#" + number) for key in seen["said_prs"]):
             add_last(seen["said_prs"], "#" + number, 1)
+    for number in MAYBE_PR.findall(FENCE.sub("", text)):
+        add_last(seen["maybe_prs"], number, 1)
     for ticket in SAID_TICKET.findall(text):
         add_last(seen["said_tickets"], ticket, 1)
     for path in PATH.findall(text):
@@ -122,6 +129,15 @@ def read_text(text, seen, links):
         add_last(seen["links"], url, title or seen["links"].get(url, ""))
 
 
+def read_command(command, cwd, seen):
+    """Notes the branches a command makes, and where."""
+    for made in NEW_BRANCH.finditer(command):
+        moves = CD.findall(command[: made.start()])
+        folder = made[1] or (moves[-1] if moves else "")
+        folder = os.path.join(cwd, os.path.expanduser(folder.strip("\"'")))
+        add_last(seen["branches"], made[2], folder)
+
+
 def read_line(line, seen):
     entry = json.loads(line)
     if not seen["start"] and entry.get("timestamp"):
@@ -141,6 +157,8 @@ def read_line(line, seen):
     for part in content if isinstance(content, list) else []:
         if part.get("type") == "tool_use":
             name = part["name"].split("__")
+            if name == ["Bash"]:
+                read_command(part["input"].get("command", ""), entry.get("cwd") or "", seen)
             if name == ["Write"] and MADE.search(part["input"].get("file_path", "")):
                 add_last(seen["wrote"], part["input"]["file_path"], 1)
             elif name == ["Artifact"]:
@@ -180,7 +198,7 @@ def read_chat(path):
     size = os.path.getsize(path)
     if not seen or seen.get("version") != VERSION or seen["at"] > size:
         seen = {"version": VERSION, "at": 0, "prs": [], "edited": [], "pending": {}, "ids": {}, "titles": {},
-                "said_prs": {}, "said_tickets": {}, "links": {},
+                "said_prs": {}, "said_tickets": {}, "maybe_prs": {}, "branches": {}, "links": {},
                 "start": 0, "wrote": {}, "said_files": {}, "your_files": {}, "artifacts": {}, "publishing": []}
     if seen["at"] == size:
         return seen
@@ -190,7 +208,7 @@ def read_chat(path):
             if not line.endswith(b"\n"):
                 break  # still being written
             seen["at"] += len(line)
-            if not seen["start"] or b'"Write"' in line or b'"Artifact"' in line or b'"type":"text"' in line or b'"human"' in line or b'"pr-link"' in line or b"inear__" in line or b"identifier" in line or any(
+            if not seen["start"] or b'"Write"' in line or b'"Artifact"' in line or b'"type":"text"' in line or b'"human"' in line or b'"pr-link"' in line or b"inear__" in line or b"git " in line or b"identifier" in line or any(
                 p.encode() in line for p in [*seen["pending"], *seen["publishing"]]
             ):
                 try:
@@ -210,6 +228,36 @@ def in_repo(path):
         if os.path.exists(path + "/.git"):
             return True
     return False
+
+
+HEADS = {}  # by folder: the repo on GitHub, and its branches that aren't in main
+
+
+def heads_of(folder):
+    if folder not in HEADS:
+        def git(*args):
+            done = subprocess.run(["/usr/bin/git", "-C", folder, *args], capture_output=True, text=True)
+            return done.stdout.strip() if done.returncode == 0 else None
+
+        url = git("config", "--get", "remote.origin.url") or ""
+        repo = re.search(r"github\.com[:/]+([\w.-]+/[\w.-]+?)(?:\.git)?$", url)
+        heads = None
+        for main in ("origin/HEAD", "origin/main", "origin/master", "main", "master"):
+            heads = git("for-each-ref", "--format=%(refname:lstrip=2)", "--no-merged=" + main, "refs/heads/")
+            if heads is not None:
+                break
+        HEADS[folder] = (repo[1] if repo else "", set((heads or "").split("\n")))
+    return HEADS[folder]
+
+
+def branches_of(seen):
+    """The branches a chat made that are still there, newest first."""
+    found = []
+    for name, folder in reversed(seen["branches"].items()):
+        repo, heads = heads_of(folder) if os.path.isdir(folder) else ("", ())
+        if repo and name in heads:
+            found.append({"repo": repo, "name": name})
+    return found
 
 
 def files_of(seen):
@@ -250,6 +298,7 @@ def main():
         if not SESSION.match(session):
             continue
         prs, tickets, said_prs, said_tickets, links, files = [], [], {}, {}, {}, []
+        maybe_prs, branches = {}, []
         for path in sorted(glob.glob(CLAUDE + "/projects/*/" + session + ".jsonl")):
             seen = read_chat(path)
             prs += [p for p in seen["prs"] if p not in prs]
@@ -260,6 +309,8 @@ def main():
             titles.update(seen["titles"])
             said_prs.update(seen["said_prs"])
             said_tickets.update(seen["said_tickets"])
+            maybe_prs.update(seen["maybe_prs"])
+            branches += [b for b in branches_of(seen) if b not in branches]
             links.update(seen["links"])
             files += [f for f in files_of(seen) if f not in files]
         result[pane] = {
@@ -270,6 +321,8 @@ def main():
                 {"repo": key.split("#")[0], "number": int(key.split("#")[1])} for key in reversed(said_prs)
             ],
             "said_tickets": list(reversed(said_tickets)),
+            "maybe_prs": [int(number) for number in reversed(maybe_prs)],
+            "branches": branches,
             "links": [{"url": url, "title": title} for url, title in reversed(links.items())],
             "files": files,
         }

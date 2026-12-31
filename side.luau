@@ -6,10 +6,11 @@ type Tab = {
 	id: string, label: string, color: string, state: string, path: string, keys: string,
 	running: boolean, unread: boolean, active: boolean, draft: boolean, asleep: boolean,
 	chat: boolean, prs: { Pr }, tickets: { Ticket }, -- the main ones first
+	dismissed: number, -- suggested links
 }
 type Group = { id: string, name: string, locked: boolean, note: boolean, collapsed: boolean, tabs: { Tab } }
-type Item = { id: string, label: string, state: string?, badge: string?, hint: string?, site: string?, diff: string?, number: string?, rail: { string }?, own: boolean?, icon: string? }
-type Section = { tab: string, hidden: boolean, groups: { { id: string, name: string, folded: boolean, items: { Item } } } }
+type Item = { id: string, label: string, state: string?, badge: string?, hint: string?, site: string?, diff: string?, number: string?, rail: { string }?, own: boolean?, icon: string?, maybe: string?, accepted: string? }
+type Section = { tab: string, hidden: boolean, loading: boolean, groups: { { id: string, name: string, folded: boolean, items: { Item } } } }
 type Model = { groups: { Group }, section: Section?, back: string, forward: string, usage: { id: string, cpu: string, memory: string, path: string? }? }
 
 local COLORS = { "red", "orange", "yellow", "green", "teal", "blue", "purple", "pink" }
@@ -408,6 +409,21 @@ local WAYS = {
 	{ id = "tern", icon = "split", label = "Open in a split" },
 	{ id = "browser", icon = "arrow-diag", label = "Open in browser" },
 }
+local JUDGE = { { id = "yes", icon = "check", label = "Add to this chat" }, { id = "no", icon = "x", label = "Dismiss" } }
+
+-- A suggested link has these instead of the two ways to open it.
+local function add_judge(ui, row: string)
+	add(ui, row .. ":ways", row, "span", "ways")
+	for _, way in JUDGE do
+		local key = row .. ":" .. way.id
+		add(ui, key, row .. ":ways", "span", "way")
+		ui.icon(key, way.icon)
+		ui.attr(key, "role", "button")
+		ui.attr(key, "aria-label", way.label)
+		ui.attr(key, "title", way.label)
+	end
+end
+
 local function add_ways(ui, row: string, file: boolean)
 	add(ui, row .. ":ways", row, "span", "ways")
 	for _, way in WAYS do
@@ -426,7 +442,7 @@ local function build_section(ui, sec: Section?)
 	for _, g in if sec then sec.groups else {} do
 		table.insert(parts, g.id)
 		for _, item in g.items do
-			table.insert(parts, item.id .. (if item.rail then " " .. #item.rail else ""))
+			table.insert(parts, item.id .. (if item.rail then " " .. #item.rail else "") .. (if item.maybe then " ?" else ""))
 		end
 	end
 	local now = (if sec then sec.tab else "") .. "\n" .. table.concat(parts, "\n")
@@ -458,13 +474,14 @@ local function build_section(ui, sec: Section?)
 		ui.bind("sec:head", "click")
 		add(ui, "sec:chev", "sec:head", "span", "chev")
 		ui.icon("sec:chev", "chev-r")
+		add(ui, "sec:load", "sec:head", "span")
+		ui.attr("sec:load", "title", "Looking for links in this chat")
 		add(ui, "sec:fold", "sec", "div", "fold")
 		add(ui, "sec:scroll", "sec:fold", "div", "sec-scroll")
 	end
 	add(ui, "sec:root", "sec:scroll", "div", "sec-root")
 	if #sec.groups == 0 then
 		add(ui, "sec:none", "sec:root", "div", "sec-none")
-		ui.text("sec:none", "No tickets, PRs or links yet")
 	end
 	for _, g in sec.groups do
 		local key = "d:g:" .. g.id
@@ -501,7 +518,11 @@ local function build_section(ui, sec: Section?)
 			end
 			add(ui, row .. ":v", row, "span", "sec-label")
 			add(ui, row .. ":s", row, "span", "sec-site")
-			add_ways(ui, row, string.sub(item.id, 1, 5) == "file ")
+			if item.maybe then
+				add_judge(ui, row)
+			elseif string.sub(item.id, 1, 7) ~= "branch " then
+				add_ways(ui, row, string.sub(item.id, 1, 5) == "file ")
+			end
 		end
 	end
 end
@@ -521,6 +542,10 @@ local function draw_section(ui, sec: Section?)
 		return
 	end
 	set_classes(ui, "sec", if sec.hidden then "sec shut" else "sec")
+	set_classes(ui, "sec:load", if sec.loading then "sec-load on" else "sec-load")
+	if #sec.groups == 0 then
+		ui.text("sec:none", if sec.loading then "Reading the chat…" else "No tickets, PRs or links yet")
+	end
 	ui.attr("sec:head", "aria-expanded", if sec.hidden then "false" else "true")
 	ui.attr("sec:head", "aria-label", "Tickets, PRs and links in this chat")
 	ui.attr("sec:head", "title", if sec.hidden then "Show tickets, PRs and links" else "Hide")
@@ -693,6 +718,9 @@ local function menu_items(row): { any }
 	if t.chat then
 		table.insert(items, { id = "link", label = "Link PR or ticket…" })
 		table.insert(items, { id = "copy-link", label = "Copy link to chat" })
+		if t.dismissed > 0 then
+			table.insert(items, { id = "judge=restore", label = "Restore dismissed suggestions (" .. t.dismissed .. ")" })
+		end
 		table.insert(items, "-")
 	end
 	for _, item in {
@@ -1021,7 +1049,9 @@ local function section_event(ui, ev)
 		ui.send(ev.key, "d:fold", section.tab .. "\t" .. (group or ""))
 	elseif item and tabs[tab] then
 		local kind, which = string.match(item.id, "^(%a+) (.+)$")
-		if ev.ev == "click" then
+		if ev.ev == "click" and item.maybe and (ev.target == ev.key .. ":yes" or ev.target == ev.key .. ":no") then
+			ui.send(ev.key, "judge", section.tab .. "\t" .. (if ev.target == ev.key .. ":yes" then "yes " else "no ") .. item.maybe)
+		elseif ev.ev == "click" then
 			local where = if ev.target == ev.key .. ":tern" then "tern" elseif ev.target == ev.key .. ":browser" then "browser" else "default"
 			ui.send(ev.key, kind, section.tab .. "\t" .. where .. " " .. which)
 		elseif ev.ev == "contextmenu" then
@@ -1030,9 +1060,17 @@ local function section_event(ui, ev)
 				{ id = "file=browser " .. which, label = "Open in its app" },
 				{ id = "file=finder " .. which, label = "Show in Finder" },
 				{ id = "copy=file " .. which, label = "Copy path" },
-			} else open_items(if kind == "pr" then "github" else kind, if kind == "pr" then "PR" elseif kind == "url" then "link" else "ticket", which)
+			} elseif kind == "branch" then { { id = "branch=copy " .. which, label = "Copy name" } } else open_items(if kind == "pr" then "github" else kind, if kind == "pr" then "PR" elseif kind == "url" then "link" else "ticket", which)
 			if kind == "pr" or item.diff then
 				add_diff(items, item.diff or which)
+			end
+			if item.maybe then
+				table.insert(items, "-")
+				table.insert(items, { id = "judge=yes " .. item.maybe, label = "Add to this chat" })
+				table.insert(items, { id = "judge=no " .. item.maybe, label = "Dismiss" })
+			elseif item.accepted then
+				table.insert(items, "-")
+				table.insert(items, { id = "judge=undo " .. item.accepted, label = "Move back to Suggested" })
 			end
 			show_menu(ui, tab, tabs[tab], items, ev.key, { side = "below", gap = 0, point = { ev.x, ev.y } })
 		end

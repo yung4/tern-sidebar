@@ -672,6 +672,7 @@
 }
 /* A drawer's handle: the whole top edge opens and closes it. */
 .sec-head {
+	position: relative;
 	display: grid;
 	place-items: center;
 	width: 100%;
@@ -684,6 +685,29 @@
 }
 .sec.shut > .sec-head {
 	height: 24px;
+}
+/* While a chat is read, or GitHub is asked, for the first time. */
+.sec-load {
+	position: absolute;
+	top: 5px;
+	right: 9px;
+	box-sizing: border-box;
+	width: 10px;
+	height: 10px;
+	border: 1.5px solid color-mix(in srgb, var(--t2) 25%, transparent);
+	border-top-color: var(--t2);
+	border-radius: 50%;
+	opacity: 0;
+	transition: opacity 0.2s var(--ease);
+}
+.sec-load.on {
+	opacity: 1;
+	animation: sec-spin 0.8s linear infinite;
+}
+@keyframes sec-spin {
+	to {
+		transform: rotate(360deg);
+	}
 }
 .sec-head .chev,
 .sec-head .chev .ico {

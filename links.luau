@@ -35,11 +35,16 @@ local git_busy, github_busy = false, false
 type Work = {
 	session: string, prs: { { repo: string, number: number } }, tickets: { string },
 	said_prs: { { repo: string, number: number } }, said_tickets: { string }, -- newest first
+	maybe_prs: { number }, branches: { { repo: string, name: string } }, -- numbers without "PR", and what it made
 	links: { { url: string, title: string } },
 	files: { { path: string?, url: string?, title: string? } }, -- a url for a published one
 }
 local SAID_MAX = 20 -- of each kind of mention
 local work: { [string]: Work } = {}
+-- What you said of a suggested link, by session: "yes" or "no" for "pr owner/repo#1", "ticket RES-1"
+-- or "branch owner/repo name".
+local judged: { [string]: { [string]: string } } = tern.kv.get("judged") or {}
+local MAYBE_MAX = 10 -- of the numbers
 local sessions: { [string]: string } = tern.kv.get("chat_sessions") or {}
 local chats_at, chats_busy, chats_asked = 0, false, ""
 
@@ -503,6 +508,48 @@ local function all_links(pane: string): { Link }
 	for _, pr in if work[pane] then work[pane].prs else {} do
 		table.insert(all, { kind = "chat", repo = pr.repo, pr = pr.number })
 	end
+	for key, answer in judged[sessions[pane] or ""] or {} do
+		if answer == "yes" then
+			local repo, number = string.match(key, "^pr (%S+)#(%d+)$")
+			if repo then
+				table.insert(all, { kind = "chat", repo = repo, pr = tonumber(number) })
+			end
+			local its, branch = string.match(key, "^branch (%S+) (%S+)$")
+			if its then
+				table.insert(all, { kind = "chat", repo = its, branch = branch })
+			end
+		end
+	end
+	return all
+end
+
+-- What may be the chat's: a link to ask GitHub about, and how it is judged.
+local function maybe_links(pane: string, cwd: string): { { link: Link, key: string } }
+	local all = {}
+	local mine, main = work[pane], links[pane]
+	if not mine or (main and main.kind == "manual" and not main.pr and not main.ticket) then
+		return all
+	end
+	local seen = {}
+	local function branch(repo: string?, name: string?)
+		local key = "branch " .. (repo or "") .. " " .. (name or "")
+		if repo and own_branch(name) and not seen[key] then
+			seen[key] = true
+			table.insert(all, { link = { kind = "said", repo = repo, branch = name }, key = key })
+		end
+	end
+	if main and (main.kind == "worktree" or main.kind == "branch") then
+		branch(main.repo, main.branch)
+	end
+	for _, one in mine.branches do
+		branch(one.repo, one.name)
+	end
+	local here = repos[cwd] and repos[cwd].repo or (mine.prs[1] and mine.prs[1].repo)
+	for i, number in if here then mine.maybe_prs else {} do
+		if i <= MAYBE_MAX then
+			table.insert(all, { link = { kind = "said", repo = here, pr = number }, key = "pr " .. here .. "#" .. number })
+		end
+	end
 	return all
 end
 
@@ -550,6 +597,12 @@ function M.update(chats, front: number?, refresh)
 		local all = all_links(chat.pane)
 		if chat.pane == tostring(front) then
 			table.move(said_links(chat.pane, chat.cwd), 1, SAID_MAX, #all + 1, all)
+			local answers = judged[sessions[chat.pane] or ""] or {}
+			for _, maybe in maybe_links(chat.pane, chat.cwd) do
+				if not answers[maybe.key] then
+					table.insert(all, maybe.link)
+				end
+			end
 		end
 		for _, link in all do
 			local key, query = request(link)
@@ -641,6 +694,11 @@ function M.get(pane: number): ({ any }, { { id: string, title: string } })
 	if not (main and main.kind == "manual" and not main.pr and not main.ticket) then
 		for _, ticket in if work[name] then work[name].tickets else {} do
 			add(ticket)
+		end
+		for key, answer in judged[sessions[name] or ""] or {} do
+			if answer == "yes" then
+				add(string.match(key, "^ticket (.+)$"))
+			end
 		end
 	end
 	return prs, tickets
@@ -757,6 +815,120 @@ function M.said(pane: number, cwd: string): ({ any }, { { id: string, title: str
 		end
 	end
 	return prs, tickets, mine.links
+end
+
+-- What may be the chat's, for you to say, and the branches you said are, until they have a pull
+-- request. `key` is what M.judge takes. A number is only here if it is a pull request, and another
+-- team's ticket if Linear gave its title: "SHA-256" looks like one.
+type Maybe = { key: string, pr: any?, ticket: { id: string, title: string }?, branch: string?, repo: string? }
+function M.maybe(pane: number, cwd: string): ({ Maybe }, { Maybe })
+	local name = tostring(pane)
+	local mine = work[name]
+	if not mine then
+		return {}, {}
+	end
+	local answers = judged[sessions[name] or ""] or {}
+	local seen = {}
+	local prs, tickets = M.get(pane)
+	local said_prs, said_tickets = M.said(pane, cwd)
+	for _, list in { prs, said_prs } do
+		for _, pr in list do
+			seen[pr.url] = true
+		end
+	end
+	for _, list in { tickets, said_tickets } do
+		for _, ticket in list do
+			seen[ticket.id] = true
+		end
+	end
+	local maybe, branches = {}, {}
+	local function branch(repo: string, its: string, into)
+		if found["branch " .. repo .. " " .. its] == false then
+			table.insert(into, { key = "branch " .. repo .. " " .. its, branch = its, repo = repo })
+		end
+	end
+	for _, one in maybe_links(name, cwd) do
+		local pr = found[request(one.link) :: string]
+		if answers[one.key] then
+			continue
+		elseif pr and not seen[pr.url] then
+			seen[pr.url] = true
+			table.insert(maybe, { key = one.key, pr = pr })
+		elseif one.link.branch then
+			branch(one.link.repo :: string, one.link.branch, maybe)
+		end
+	end
+	for _, ticket in mine.said_tickets do
+		local key = "ticket " .. ticket
+		if not seen[ticket] and not answers[key] and titles[ticket] then
+			table.insert(maybe, { key = key, ticket = { id = ticket, title = titles[ticket] } })
+		end
+	end
+	for key, answer in answers do
+		local repo, its = string.match(key, "^branch (%S+) (%S+)$")
+		if repo and answer == "yes" then
+			branch(repo, its, branches)
+		end
+	end
+	table.sort(branches, function(a, b)
+		return a.key < b.key
+	end)
+	return maybe, branches
+end
+
+-- Whether a chat's links are still coming: its file is being read for the first time, or GitHub
+-- hasn't answered about some. Not the checks for news after that, which never stop.
+function M.loading(pane: number, cwd: string): boolean
+	local name = tostring(pane)
+	if not work[name] then
+		return chats_busy
+	elseif not github_busy then
+		return false
+	end
+	local answers = judged[sessions[name] or ""] or {}
+	local all = all_links(name)
+	table.move(said_links(name, cwd), 1, SAID_MAX, #all + 1, all)
+	for _, maybe in maybe_links(name, cwd) do
+		if not answers[maybe.key] then
+			table.insert(all, maybe.link)
+		end
+	end
+	for _, link in all do
+		local key = request(link)
+		if key and found[key] == nil then
+			return true
+		end
+	end
+	return false
+end
+
+-- "yes", "no", or nil to be asked again. Without a key, every "no" is taken back.
+function M.judge(pane: number, key: string?, answer: string?)
+	local session = sessions[tostring(pane)]
+	if not session then
+		return
+	end
+	local answers = judged[session] or {}
+	if key then
+		answers[key] = answer
+	else
+		for one, was in answers do
+			if was == "no" then
+				answers[one] = nil
+			end
+		end
+	end
+	judged[session] = if next(answers) then answers else nil
+	tern.kv.set("judged", judged)
+end
+
+function M.judged(pane: number): ({ [string]: string }, number)
+	local answers = judged[sessions[tostring(pane)] or ""] or {}
+	local no = 0
+	for _, answer in answers do
+		no += if answer == "no" then 1 else 0
+	end
+	return answers, no
 end
 
 function M.ticket_url(ticket: string): string

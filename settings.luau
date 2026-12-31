@@ -1,6 +1,6 @@
 -- The settings window: draws the values window.luau gives it, and sends back what you change.
 
-type Model = { open: string, linear: boolean, drawer: boolean, groups: { { id: string, name: string, on: boolean } } }
+type Model = { open: string, linear: boolean, drawer: boolean, groups: { { id: string, name: string, on: boolean, shut: boolean } } }
 
 local drawn = false
 
@@ -22,6 +22,16 @@ local function add_switch(ui, key: string, parent: string, class: string, name: 
 	if hint then
 		add(ui, key .. ":hint", key .. ":text", "span", "hint", hint)
 	end
+	add(ui, key .. ":track", key, "span", "track")
+	add(ui, key .. ":knob", key .. ":track", "span", "knob")
+end
+
+-- A switch alone, in a column.
+local function add_small(ui, key: string, parent: string, name: string)
+	add(ui, key, parent, "button", "small")
+	ui.attr(key, "role", "switch")
+	ui.attr(key, "aria-label", name)
+	ui.bind(key, "click")
 	add(ui, key .. ":track", key, "span", "track")
 	add(ui, key .. ":knob", key .. ":track", "span", "knob")
 end
@@ -57,8 +67,16 @@ local function build(ui, model: Model)
 	add(ui, "rule", "box", "div", "rule")
 	add_switch(ui, "drawer", "box", "line", "Links drawer", "Tickets, PRs, links and files of the chat you are in.")
 	add(ui, "groups", "box", "div", "groups")
+	add(ui, "heads", "groups", "div", "line heads")
+	add(ui, "heads:name", "heads", "span", "text")
+	add(ui, "heads:show", "heads", "span", "col", "Show")
+	add(ui, "heads:start", "heads", "span", "col", "Start open")
 	for _, group in model.groups do
-		add_switch(ui, "group=" .. group.id, "groups", "line", group.name)
+		local row = "row:" .. group.id
+		add(ui, row, "groups", "div", "line")
+		add(ui, row .. ":name", row, "span", "text", group.name)
+		add_small(ui, "group=" .. group.id, row, "Show " .. group.name)
+		add_small(ui, "start=" .. group.id, row, group.name .. " start open")
 	end
 end
 
@@ -80,8 +98,13 @@ local function draw(ui, model: Model)
 	switch("drawer", model.drawer)
 	ui.classes("groups", if model.drawer then "groups" else "groups off")
 	for _, group in model.groups do
-		switch("group=" .. group.id, group.on)
-		ui.attr("group=" .. group.id, "aria-disabled", if model.drawer then "false" else "true")
+		for key, on in { group = group.on, start = not group.shut } do
+			local id = key .. "=" .. group.id
+			local idle = key == "start" and not group.on
+			ui.classes(id, "small" .. (if on then " on" else "") .. (if idle then " idle" else ""))
+			ui.attr(id, "aria-checked", if on then "true" else "false")
+			ui.attr(id, "aria-disabled", if model.drawer and not idle then "false" else "true")
+		end
 	end
 end
 

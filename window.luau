@@ -16,17 +16,20 @@ local folders: { [string]: string } = tern.kv.get("folders") or {}
 -- Chats with an unsent message, by pane id. Kept because a sleeping chat can't be read:
 -- it holds on to what it showed last. Only whether there is one, never its text.
 local drafts: { [string]: boolean } = tern.kv.get("drafts") or {}
--- The section under the list: hidden or not, and which of its groups are folded.
-local section: { hidden: boolean, folded: { [string]: boolean } } = tern.kv.get("section")
-	or { hidden = false, folded = { mentioned = true } }
+-- The section under the list. Its groups start as the settings say in each chat; `folds` has the ones
+-- you folded or opened there, by tab id, until Tern restarts.
+local section: { hidden: boolean } = tern.kv.get("section") or { hidden = false }
+local folds: { [number]: { [string]: boolean } } = {}
 -- From the settings window. `open` is what a click on a link does, "tern" (a split) or "browser";
--- `off` has the drawer's groups that are turned off.
+-- `off` has the drawer's groups that are turned off, and `shut` whether one starts closed.
 -- `linear` sends pull requests to Linear's diff.
-local settings: { open: string, drawer: boolean, linear: boolean?, off: { [string]: boolean } } = tern.kv.get("settings")
+local settings: { open: string, drawer: boolean, linear: boolean?, off: { [string]: boolean }, shut: { [string]: boolean } } = tern.kv.get("settings")
 	or { open = "browser", drawer = true, off = {} }
+settings.shut = settings.shut or { mentioned = true }
 local GROUPS = {
 	{ "tickets", "Tickets" }, { "stack", "PR stacks" }, { "prs", "Pull requests" },
-	{ "links", "Links" }, { "files", "Files" }, { "mentioned", "Mentioned" },
+	{ "branches", "Branches" }, { "links", "Links" }, { "files", "Files" },
+	{ "suggested", "Suggested" }, { "mentioned", "Mentioned" },
 }
 local last_tab: number? = nil
 local last_model = ""
@@ -187,19 +190,27 @@ local function section_of(tab, chat)
 	local said_prs, said_tickets, urls = links.said(chat.pane, chat.cwd or "")
 	local groups = {}
 	local listed = {}
+	local answers = links.judged(chat.pane)
 	local function group(id: string, name: string, all: { any })
 		if settings.off[string.match(id, "^%a+")] then
 			return
 		end
+		local mine = folds[tab.id] and folds[tab.id][id]
+		local shut = if mine ~= nil then mine else settings.shut[string.match(id, "^%a+")] == true
 		local items = {}
 		for _, item in all do
 			if not listed[item.id] then -- the same one twice would take the whole panel down
 				listed[item.id] = true
+				local repo, number = string.match(item.id, "^pr https://github%.com/([^/]+/[^/]+)/pull/(%d+)$")
+				local key = if repo then "pr " .. repo .. "#" .. number else item.id
+				if answers[key] == "yes" then
+					item.accepted = key -- so it can go back
+				end
 				table.insert(items, item)
 			end
 		end
 		if #items > 0 then
-			table.insert(groups, { id = id, name = name, folded = section.folded[id] == true, items = items })
+			table.insert(groups, { id = id, name = name, folded = shut, items = items })
 		end
 	end
 	-- Stacks show their pull requests, so the other groups don't.
@@ -259,6 +270,26 @@ local function section_of(tab, chat)
 		group("stack" .. i, "PR stack", items)
 	end
 	group("prs", "Pull requests", add_prs({}, prs))
+	local maybe, branches = links.maybe(chat.pane, chat.cwd or "")
+	local function add_maybe(items, list, field: string)
+		for _, one in list do
+			local before = #items
+			if one.pr then
+				add_prs(items, { one.pr })
+			elseif one.ticket then
+				add_tickets(items, { one.ticket }, {})
+			else
+				table.insert(items, {
+					id = "branch " .. one.branch, label = one.branch, icon = "branch", hint = "No pull request yet",
+				})
+			end
+			if #items > before then
+				items[#items][field] = one.key
+			end
+		end
+		return items
+	end
+	group("branches", "Branches", add_maybe({}, branches, "accepted"))
 	group("links", "Links", sites)
 	local files = {}
 	for _, file in links.files(chat.pane) do
@@ -276,17 +307,23 @@ local function section_of(tab, chat)
 		end
 	end
 	group("files", "Files", files)
+	group("suggested", "Suggested", add_maybe({}, maybe, "maybe"))
 	group("mentioned", "Mentioned", add_prs(add_tickets({}, said_tickets, said_prs), said_prs))
-	return { tab = tostring(tab.id), hidden = section.hidden, groups = groups }
+	return { tab = tostring(tab.id), hidden = section.hidden, loading = links.loading(chat.pane, chat.cwd or ""), groups = groups }
 end
 
-local function fold_section(_cx, _tab, group: string)
+local function fold_section(_cx, tab, group: string)
 	if group == "" then
 		section.hidden = not section.hidden
-	else
-		section.folded[group] = not section.folded[group]
+		tern.kv.set("section", section)
+		return
 	end
-	tern.kv.set("section", section)
+	local mine = folds[tab.id] or {}
+	folds[tab.id] = mine
+	if mine[group] == nil then
+		mine[group] = settings.shut[string.match(group, "^%a+")] == true
+	end
+	mine[group] = not mine[group]
 end
 
 local function build(cx)
@@ -375,6 +412,7 @@ local function build(cx)
 				asleep = chat ~= nil and asleep[chat.pane] == true,
 				prs = prs,
 				tickets = tickets,
+				dismissed = if chat then select(2, links.judged(chat.pane)) else 0,
 			})
 		end
 	end
@@ -845,6 +883,28 @@ local function copy_address(cx, tab, arg)
 	end
 end
 
+-- A branch has no page before its pull request, so a click copies its name.
+local function copy_branch(cx, _tab, arg)
+	local branch = string.match(arg, "^%a+ (.+)$")
+	if branch then
+		cx:copy(branch)
+		cx:toast("success", "Copied " .. branch)
+	end
+end
+
+-- "yes", "no" or "undo" and which, for a suggested link; "restore" for all that were dismissed.
+local function judge(cx, tab, arg)
+	local chat = chat_of(tab, cx.session:panes())
+	local answer, key = string.match(arg, "^(%a+) ?(.*)$")
+	if not chat then
+		return
+	elseif answer == "restore" then
+		links.judge(chat.pane)
+	elseif key and key ~= "" then
+		links.judge(chat.pane, key, if answer == "undo" then nil else answer)
+	end
+end
+
 local function link_tab(cx, tab)
 	local chat = chat_of(tab, cx.session:panes())
 	if not chat then
@@ -1039,6 +1099,8 @@ local on_tab = {
 	link = link_tab,
 	["copy-link"] = copy_link,
 	copy = copy_address,
+	branch = copy_branch,
+	judge = judge,
 	close = close_tab,
 	hover = hover,
 	unhover = unhover,
@@ -1121,7 +1183,7 @@ local settings_open = false
 local function settings_model()
 	local groups = {}
 	for _, group in GROUPS do
-		table.insert(groups, { id = group[1], name = group[2], on = not settings.off[group[1]] })
+		table.insert(groups, { id = group[1], name = group[2], on = not settings.off[group[1]], shut = settings.shut[group[1]] == true })
 	end
 	return { open = settings.open, linear = settings.linear == true, drawer = settings.drawer, groups = groups }
 end
@@ -1151,6 +1213,9 @@ local function show_settings()
 				settings.drawer = not settings.drawer
 			elseif key == "group" then
 				settings.off[value] = if settings.off[value] then nil else true
+			elseif key == "start" then
+				settings.shut[value] = not settings.shut[value]
+				folds = {} -- so it shows
 			end
 			tern.kv.set("settings", settings)
 			tern.ui.update(SETTINGS, settings_model())
